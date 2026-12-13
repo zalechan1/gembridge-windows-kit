@@ -1,15 +1,20 @@
-# Windows 脚本统一 CRLF，避免 cmd/PowerShell 在跨平台检出后出现怪异换行问题
+# 默认按内容自动识别（消除 autocrlf 带来的跨平台换行噪音）
+* text=auto
+
+# Windows 脚本统一 CRLF，避免 cmd/PowerShell 跨平台检出后出现怪异换行
 *.bat   text eol=crlf
 *.cmd   text eol=crlf
 *.ps1   text eol=crlf
 *.psm1  text eol=crlf
 *.psd1  text eol=crlf
 
-# 文档用 LF，便于 GitHub 渲染与 diff
-*.md    text eol=lf
+# 文档与配置用 LF，便于 GitHub 渲染与 diff
+*.md            text eol=lf
+*.yml           text eol=lf
+*.yaml          text eol=lf
+.gitignore      text eol=lf
+.gitattributes  text eol=lf
+LICENSE         text eol=lf
 
 # .bat 必须保持纯 ASCII（见 docs/TROUBLESHOOTING.md）
 *.bat   diff=astextplain
-
-# GitHub Actions
-.github/workflows/*.yml text eol=lf

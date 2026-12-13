@@ -32,24 +32,31 @@ jobs:
           }
           if ($failed) { exit 1 }
 
-      - name: Reject PS7-only syntax (must run on 5.1)
+      - name: PSUseCompatibleSyntax - must run on PowerShell 5.1
         shell: powershell
         run: |
-          # 三元运算符、??、?. 在 PowerShell 5.1 不可用
-          $hits = Select-String -Path (Get-ChildItem -Filter *.ps1 -Recurse).FullName `
-                    -Pattern '(?<!\?)\?(?!\?)\s*[^=]' -ErrorAction SilentlyContinue |
-                  Where-Object { $_.Line -notmatch '^\s*#' }
-          if ($hits) {
-            $hits | ForEach-Object { Write-Host "$($_.Filename):$($_.LineNumber) $($_.Line.Trim())" }
-            Write-Host 'Found possible ternary/null-conditional usage' -ForegroundColor Red
+          # 用分析器规则而不是正则启发式：正则会把字符串里的 '?' 误判成三元运算符
+          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -SkipPublisherCheck
+          $settings = @{
+            Rules = @{
+              PSUseCompatibleSyntax = @{
+                Enable         = $true
+                TargetVersions = @('5.1')
+              }
+            }
+          }
+          $res = Invoke-ScriptAnalyzer -Path . -Recurse -Settings $settings
+          if ($res) {
+            $res | Format-Table -AutoSize
+            Write-Host 'Found syntax not supported by Windows PowerShell 5.1' -ForegroundColor Red
             exit 1
           }
-          Write-Host 'No PS7-only syntax detected' -ForegroundColor Green
+          Write-Host 'Compatible with PowerShell 5.1' -ForegroundColor Green
 
-      - name: PSScriptAnalyzer
+      - name: PSScriptAnalyzer errors
         shell: powershell
         run: |
-          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -SkipPublisherCheck
+          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -SkipPublisherCheck -ErrorAction SilentlyContinue
           $results = Invoke-ScriptAnalyzer -Path . -Recurse -Severity Error
           if ($results) {
             $results | Format-Table -AutoSize
