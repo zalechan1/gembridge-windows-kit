@@ -51,7 +51,11 @@ param(
     [switch]$DryRun
 )
 
-$ErrorActionPreference = 'Stop'
+# 注意：这里不能用 'Stop'。Windows PowerShell 5.1 下，原生命令（python/pip/gembridge/
+# tailscale）只要往 stderr 写东西，在 ErrorActionPreference=Stop 时会被包装成
+# NativeCommandError 并直接终止脚本——`2>$null` 也拦不住。pip 的普通 warning
+# 就足以让安装中途崩掉。所以统一用 'Continue'，靠显式检查 $LASTEXITCODE 判断成败。
+$ErrorActionPreference = 'Continue'
 $ProgressPreference    = 'SilentlyContinue'
 
 $script:VenvDir   = Join-Path $KitHome 'venv'
@@ -217,9 +221,12 @@ if (Test-Path -LiteralPath $script:VenvPy) {
     Invoke-Dry "创建 venv: $script:VenvDir" {
         New-Item -ItemType Directory -Path $KitHome -Force | Out-Null
         & $pyExe -m venv $script:VenvDir
-        if ($LASTEXITCODE -ne 0) { throw 'venv 创建失败' }
+        if ($LASTEXITCODE -ne 0) {
+            Write-Fail 'venv 创建失败（疑似杀软拦截或权限问题）'
+            exit 3
+        }
     } | Out-Null
-    Write-Ok "已创建: $script:VenvDir"
+    if (-not $DryRun) { Write-Ok "已创建: $script:VenvDir" }
 }
 Write-Note '为什么隔离：gembridge 依赖 starlette<1.0，与全局 fastapi(>=1.6) 互斥；且其顶层模块名 gateway 极易与其它项目撞名。'
 
@@ -228,7 +235,10 @@ Write-Step '3/8 安装 / 升级 gembridge[office]'
 
 Invoke-Dry 'pip install -U "gembridge[office]"' {
     & $script:VenvPy -m pip install --disable-pip-version-check -q -U 'gembridge[office]'
-    if ($LASTEXITCODE -ne 0) { throw 'pip 安装失败' }
+    if ($LASTEXITCODE -ne 0) {
+        Write-Fail 'pip 安装失败（检查网络 / 代理，或先 pip config set global.index-url 换源）'
+        exit 4
+    }
 } | Out-Null
 
 if (-not $DryRun) {
@@ -263,7 +273,11 @@ if (Test-Path -LiteralPath $cfExe) {
     $url = 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe'
     Invoke-Dry "下载 $url" {
         Invoke-WebRequest -Uri $url -OutFile $cfExe -UseBasicParsing -TimeoutSec 300
-        if ((Get-Item -LiteralPath $cfExe).Length -lt 10MB) { throw 'cloudflared 下载不完整' }
+        if ((Get-Item -LiteralPath $cfExe).Length -lt 10MB) {
+            Remove-Item -LiteralPath $cfExe -Force -ErrorAction SilentlyContinue
+            Write-Fail 'cloudflared 下载不完整，已删除残留文件，请重跑'
+            exit 6
+        }
     } | Out-Null
     if (-not $DryRun) { Write-Ok 'cloudflared 下载完成' }
 }

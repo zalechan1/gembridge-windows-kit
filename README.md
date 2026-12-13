@@ -116,11 +116,14 @@ gembridge-windows-kit/
 ├── manage.ps1              # 管理控制台（菜单 + 非交互 -Action）
 ├── manage.bat              # 纯 ASCII 转发器，双击即用
 ├── uninstall.ps1           # 卸载（默认预演，-Yes 才真删）
+├── scripts/
+│   ├── publish.ps1         # 发布助手：替换占位符 + gh repo create + push
+│   └── normalize-encoding.py  # 编码规范化（.ps1 加 BOM、.bat 保持 ASCII）
 ├── docs/
 │   ├── TAILSCALE.md        # 固定域名：Funnel 原理与排障
 │   ├── TROUBLESHOOTING.md  # 按症状查的故障表
 │   ├── HANDOFF-SOP.md      # 多账号额度轮换 + 跨端接力话术
-│   └── PUBLISH.md          # 发布前 checklist（改名、徽章、README 占位符）
+│   └── PUBLISH.md          # 发布前 checklist（改名、徽章、Release 正文）
 ├── .github/workflows/ci.yml
 └── LICENSE / NOTICE.md
 ```
@@ -151,6 +154,15 @@ PATH 生效后，也可以直接用上游 CLI：
 gembridge status
 gembridge doctor --live
 gembridge up --workspace D:\code --open
+```
+
+### 作为作者发布这个仓库
+
+```powershell
+winget install --id GitHub.cli -e
+gh auth login
+.\scripts\publish.ps1            # 预演
+.\scripts\publish.ps1 -Yes       # 真发布：填占位符 + 建仓库 + push
 ```
 
 ---
