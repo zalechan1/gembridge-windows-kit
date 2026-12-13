@@ -1,0 +1,28 @@
+# --- 本仓库不应出现的敏感文件 ---
+gateway.env
+*.env
+!*.env.example
+token.txt
+*.secret
+
+# --- 运行产物（本套件装到用户目录，正常不该产生这些）---
+*.log
+logs/
+state/
+sessions.db
+oauth.db
+ACTIVE_SESSIONS.md
+
+# --- 编辑器 / 系统 ---
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# --- PowerShell 缓存 ---
+*.ps1xml
+*.pssc
+__pycache__/
+*.pyc
