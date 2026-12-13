@@ -1,0 +1,15 @@
+# Windows 脚本统一 CRLF，避免 cmd/PowerShell 在跨平台检出后出现怪异换行问题
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+*.ps1   text eol=crlf
+*.psm1  text eol=crlf
+*.psd1  text eol=crlf
+
+# 文档用 LF，便于 GitHub 渲染与 diff
+*.md    text eol=lf
+
+# .bat 必须保持纯 ASCII（见 docs/TROUBLESHOOTING.md）
+*.bat   diff=astextplain
+
+# GitHub Actions
+.github/workflows/*.yml text eol=lf

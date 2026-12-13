@@ -1,0 +1,111 @@
+name: ci
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  powershell:
+    name: PowerShell 5.1 compatibility & syntax
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse all .ps1 files (syntax only)
+        shell: powershell
+        run: |
+          $failed = $false
+          Get-ChildItem -Path . -Filter *.ps1 -Recurse | ForEach-Object {
+            $errors = $null
+            $tokens = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile(
+              $_.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -gt 0) {
+              $failed = $true
+              Write-Host "FAIL $($_.Name)" -ForegroundColor Red
+              $errors | ForEach-Object { Write-Host "  $($_.Message)" }
+            } else {
+              Write-Host "OK   $($_.Name)" -ForegroundColor Green
+            }
+          }
+          if ($failed) { exit 1 }
+
+      - name: Reject PS7-only syntax (must run on 5.1)
+        shell: powershell
+        run: |
+          # 三元运算符、??、?. 在 PowerShell 5.1 不可用
+          $hits = Select-String -Path (Get-ChildItem -Filter *.ps1 -Recurse).FullName `
+                    -Pattern '(?<!\?)\?(?!\?)\s*[^=]' -ErrorAction SilentlyContinue |
+                  Where-Object { $_.Line -notmatch '^\s*#' }
+          if ($hits) {
+            $hits | ForEach-Object { Write-Host "$($_.Filename):$($_.LineNumber) $($_.Line.Trim())" }
+            Write-Host 'Found possible ternary/null-conditional usage' -ForegroundColor Red
+            exit 1
+          }
+          Write-Host 'No PS7-only syntax detected' -ForegroundColor Green
+
+      - name: PSScriptAnalyzer
+        shell: powershell
+        run: |
+          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -SkipPublisherCheck
+          $results = Invoke-ScriptAnalyzer -Path . -Recurse -Severity Error
+          if ($results) {
+            $results | Format-Table -AutoSize
+            exit 1
+          }
+          Write-Host 'No analyzer errors' -ForegroundColor Green
+
+  encoding:
+    name: .bat must be pure ASCII, .ps1 must be UTF-8 with BOM
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check encodings
+        shell: powershell
+        run: |
+          $failed = $false
+
+          Get-ChildItem -Path . -Filter *.bat -Recurse | ForEach-Object {
+            $bytes = [System.IO.File]::ReadAllBytes($_.FullName)
+            $nonAscii = $bytes | Where-Object { $_ -gt 0x7F }
+            if ($nonAscii.Count -gt 0) {
+              $failed = $true
+              Write-Host "FAIL $($_.Name): contains $($nonAscii.Count) non-ASCII bytes (cmd.exe will drop lines)" -ForegroundColor Red
+            } else {
+              Write-Host "OK   $($_.Name): pure ASCII" -ForegroundColor Green
+            }
+          }
+
+          Get-ChildItem -Path . -Filter *.ps1 -Recurse | ForEach-Object {
+            $bytes = [System.IO.File]::ReadAllBytes($_.FullName)
+            $hasBom = ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)
+            if (-not $hasBom) {
+              $failed = $true
+              Write-Host "FAIL $($_.Name): missing UTF-8 BOM (Windows PowerShell 5.1 will garble Chinese)" -ForegroundColor Red
+            } else {
+              Write-Host "OK   $($_.Name): UTF-8 BOM" -ForegroundColor Green
+            }
+          }
+
+          if ($failed) { exit 1 }
+
+  secrets:
+    name: no secrets committed
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan for leaked tokens / real hostnames
+        run: |
+          set +e
+          bad=0
+          if grep -rnE 'TASK_GATEWAY_TOKEN=[0-9a-f]{16,}' --include='*' . ; then
+            echo "::error::A real gateway token is committed"; bad=1
+          fi
+          if grep -rnE '(trycloudflare|\.ts\.net)' --include='*.ps1' --include='*.bat' . ; then
+            echo "::error::Hardcoded tunnel hostname in a script (should be parameterised)"; bad=1
+          fi
+          if [ "$bad" -ne 0 ]; then exit 1; fi
+          echo "clean"
