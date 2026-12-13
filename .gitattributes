@@ -18,3 +18,4 @@ LICENSE         text eol=lf
 
 # .bat 必须保持纯 ASCII（见 docs/TROUBLESHOOTING.md）
 *.bat   diff=astextplain
+*.py            text eol=lf
