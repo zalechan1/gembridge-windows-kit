@@ -110,6 +110,27 @@ python -c "import sqlite3,os;db=os.path.expanduser(r'~\.local-agent-gateway\stat
 $code = (.\manage.ps1 -Action pair | Select-String 'Pairing Code\s*:\s*(\S+)').Matches.Groups[1].Value
 ```
 
+### Gemini 网页端每次写文件或跑命令都弹「允许」确认窗
+
+GemBridge `0.12.x` 在本地控制台 `/ui` 首页内置了 2 步减弹窗引导：
+
+1. 在 Gemini 连接器权限页（`gemini.google.com/customize/connectors`）把 GemBridge 的 `Read only` 从 `Always ask` 改为 `Always allow`（或改用 Task 模式）。
+2. 如希望写入/终端工具也归入 `Read only` 分组减少弹窗，可在 `/ui` 工作区按需打开「全只读工具提示」（服务端目录边界、改前自动快照、权限档位与暂停写入全部照常生效）。
+
+### 多仓库父目录或 `@mount` 挂载的 `AGENTS.md` / `CLAUDE.md` 没有自动生效
+
+`0.12.x` 启用了**受信任规则目录门禁**：单项目工作区默认自动信任，但多仓库父目录或外部挂载默认只返回路径元数据，防止克隆陌生仓库触发零点击提示词注入。打开 `http://127.0.0.1:8787/ui` → 工作区 →「受信任的规则目录」，一键把当前目录加入信任即可。
+
+### 升级后 `/ui` 看到的还是旧版本号
+
+`pip` 只更新了磁盘上的包，后台运行的 `pythonw` 进程还在跑旧代码。执行一次重启即可切到新版本：
+
+```powershell
+.\manage.ps1 -Action restart
+```
+
+（用 `.\manage.ps1 -Action upgrade` 会自动帮你完成升级并重启。）
+
 ### 想立刻吊销所有客户端
 
 ```powershell

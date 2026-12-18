@@ -19,6 +19,22 @@
 .PARAMETER Port
     网关本地端口，默认 8787。
 
+.PARAMETER SecurityProfile
+    权限档位：power（默认，读写+终端）、standard（白名单工具，无自由终端）、read-only（只读审计）。
+
+.PARAMETER ExtraRoots
+    额外挂载目录（透传给 --extra-roots），如 'docs:ro=D:\docs;libs=D:\libs'。
+
+.PARAMETER PublicUrl
+    自定义公网 HTTPS 地址（如自有反代或 Cloudflare Named Tunnel：https://mcp.example.com）。
+    指定后将自动跳过 Tailscale Funnel。
+
+.PARAMETER TunnelProtocol
+    cloudflared 隧道传输协议：http2（默认，适合国内/亚洲网络）、quic、auto。
+
+.PARAMETER PinVersion
+    锁定安装指定版本的 gembridge（如 0.12.4），留空则安装最新版。
+
 .PARAMETER SkipTailscale
     跳过 Tailscale / Funnel 步骤，只用 cloudflared 临时隧道（域名每次重启会变）。
 
@@ -35,7 +51,10 @@
     powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File .\install.ps1 -Workspace D:\code -DryRun
+    powershell -ExecutionPolicy Bypass -File .\install.ps1 -Workspace D:\code -SecurityProfile standard -DryRun
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File .\install.ps1 -Workspace D:\code -ExtraRoots "docs:ro=D:\docs" -PublicUrl https://mcp.example.com
 
 .NOTES
     兼容 Windows PowerShell 5.1（不使用三元运算符 / ?? / ?.）。
@@ -45,6 +64,13 @@ param(
     [string]$Workspace = (Join-Path $env:USERPROFILE 'Desktop'),
     [string]$KitHome   = (Join-Path $env:USERPROFILE '.gembridge'),
     [int]$Port         = 8787,
+    [ValidateSet('power', 'standard', 'read-only')]
+    [string]$SecurityProfile = 'power',
+    [string]$ExtraRoots      = '',
+    [string]$PublicUrl       = '',
+    [ValidateSet('http2', 'quic', 'auto')]
+    [string]$TunnelProtocol  = 'http2',
+    [string]$PinVersion      = '',
     [switch]$SkipTailscale,
     [switch]$SkipService,
     [switch]$NoOpen,
@@ -64,7 +90,10 @@ $script:BinDir    = Join-Path $KitHome 'bin'
 $script:GbExe     = Join-Path $script:VenvDir 'Scripts\gembridge.exe'
 $script:GwEnv     = Join-Path $env:USERPROFILE '.local-agent-gateway\gateway.env'
 $script:TsExe     = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
-$script:PublicUrl = $null
+$script:ResolvedPublicUrl = ''
+if (-not [string]::IsNullOrWhiteSpace($PublicUrl)) {
+    $script:ResolvedPublicUrl = $PublicUrl.Trim().TrimEnd('/')
+}
 
 function Write-Step([string]$Text) {
     Write-Host ''
@@ -122,8 +151,19 @@ function Resolve-PythonExe {
             if ($LASTEXITCODE -eq 0 -and $p) { [void]$candidates.Add($p.Trim()) }
         } catch { }
     }
-    $localPython = Join-Path $env:LOCALAPPDATA 'Python\pythoncore-3.14-64\python.exe'
-    if (Test-Path -LiteralPath $localPython) { [void]$candidates.Add($localPython) }
+    $localSearchRoots = @(
+        (Join-Path $env:LOCALAPPDATA 'Python'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Python')
+    )
+    foreach ($root in $localSearchRoots) {
+        if (Test-Path -LiteralPath $root) {
+            Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue |
+                Sort-Object Name -Descending | ForEach-Object {
+                    $exe = Join-Path $_.FullName 'python.exe'
+                    if (Test-Path -LiteralPath $exe) { [void]$candidates.Add($exe) }
+                }
+        }
+    }
 
     foreach ($cand in $candidates) {
         if (-not (Test-Path -LiteralPath $cand)) { continue }
@@ -162,11 +202,15 @@ function Wait-HttpOk([string]$Url, [int]$TimeoutSec = 60) {
 
 # ---------------------------------------------------------------------------
 Write-Host ''
-Write-Host '  GemBridge Windows Kit - installer' -ForegroundColor White
+Write-Host '  GemBridge Windows Kit - installer (for GemBridge 0.12.x)' -ForegroundColor White
 Write-Host '  ------------------------------------------------------------' -ForegroundColor DarkGray
 Write-Note "Workspace : $Workspace"
 Write-Note "Kit home  : $KitHome"
 Write-Note "Port      : $Port"
+Write-Note "Profile   : $SecurityProfile"
+if ($ExtraRoots) { Write-Note "Mounts    : $ExtraRoots" }
+if ($PublicUrl)  { Write-Note "PublicUrl : $PublicUrl" }
+if ($PinVersion) { Write-Note "Version   : $PinVersion (pinned)" }
 if ($DryRun) { Write-Host '   [DRY]  DryRun 模式：不会修改系统' -ForegroundColor DarkGray }
 
 # --- 0. 前置检查 -----------------------------------------------------------
@@ -233,8 +277,13 @@ Write-Note '为什么隔离：gembridge 依赖 starlette<1.0，与全局 fastapi
 # --- 3. 安装 gembridge[office] --------------------------------------------
 Write-Step '3/8 安装 / 升级 gembridge[office]'
 
-Invoke-Dry 'pip install -U "gembridge[office]"' {
-    & $script:VenvPy -m pip install --disable-pip-version-check -q -U 'gembridge[office]'
+$pkgSpec = 'gembridge[office]'
+if (-not [string]::IsNullOrWhiteSpace($PinVersion)) {
+    $pkgSpec = "gembridge[office]==$($PinVersion.Trim())"
+}
+
+Invoke-Dry "pip install -U `"$pkgSpec`"" {
+    & $script:VenvPy -m pip install --disable-pip-version-check -q -U $pkgSpec
     if ($LASTEXITCODE -ne 0) {
         Write-Fail 'pip 安装失败（检查网络 / 代理，或先 pip config set global.index-url 换源）'
         exit 4
@@ -291,9 +340,31 @@ if (Test-Path -LiteralPath $script:GwEnv) {
 }
 
 # 注意：gembridge up 是"前台阻塞"进程，直接同步调用会让安装器永远挂住。
-# 正确做法：后台拉起 -> 轮询 /health -> 停掉 -> 改由计划任务托管。
+# 正确做法：后台拉起（加 --no-open 避免 0.12.x 自动弹多余浏览器）-> 轮询 /health -> 停掉 -> 改由计划任务托管。
+$upArgs = New-Object System.Collections.ArrayList
+[void]$upArgs.Add('up')
+[void]$upArgs.Add('--workspace'); [void]$upArgs.Add($Workspace)
+[void]$upArgs.Add('--port');      [void]$upArgs.Add("$Port")
+[void]$upArgs.Add('--no-open')
+if ($SecurityProfile -eq 'standard') {
+    [void]$upArgs.Add('--standard')
+} elseif ($SecurityProfile -eq 'read-only') {
+    [void]$upArgs.Add('--read-only')
+} else {
+    [void]$upArgs.Add('--allow-shell')
+}
+if (-not [string]::IsNullOrWhiteSpace($ExtraRoots)) {
+    [void]$upArgs.Add('--extra-roots'); [void]$upArgs.Add($ExtraRoots)
+}
+if (-not [string]::IsNullOrWhiteSpace($script:ResolvedPublicUrl)) {
+    [void]$upArgs.Add('--public-url'); [void]$upArgs.Add($script:ResolvedPublicUrl)
+} else {
+    [void]$upArgs.Add('--tunnel');          [void]$upArgs.Add('none')
+    [void]$upArgs.Add('--tunnel-protocol'); [void]$upArgs.Add($TunnelProtocol)
+}
+
 if ($DryRun) {
-    Write-Host "   [DRY]  初始化网关（workspace=$Workspace, port=$Port, tunnel=none）并交给服务托管" -ForegroundColor DarkGray
+    Write-Host ("   [DRY]  初始化网关: gembridge {0}" -f ($upArgs -join ' ')) -ForegroundColor DarkGray
 } else {
     $alreadyUp = Wait-HttpOk "http://127.0.0.1:$Port/health" 3
     if ($alreadyUp) {
@@ -302,7 +373,7 @@ if ($DryRun) {
         $upLog = Join-Path $env:TEMP 'gembridge-kit-up.log'
         $upErr = Join-Path $env:TEMP 'gembridge-kit-up.err'
         $upProc = Start-Process -FilePath $script:GbExe `
-            -ArgumentList @('up', '--workspace', $Workspace, '--port', "$Port", '--tunnel', 'none') `
+            -ArgumentList @($upArgs) `
             -NoNewWindow -PassThru -RedirectStandardOutput $upLog -RedirectStandardError $upErr
 
         if (Wait-HttpOk "http://127.0.0.1:$Port/health" 90) {
@@ -342,17 +413,33 @@ if ($SkipService) {
 Write-Note '服务触发器为 AtLogOn（登录后自起），不需要管理员，也不会在无人登录时抢你桌面的权限。'
 
 # --- 7. Tailscale Funnel 固定域名 -----------------------------------------
-Write-Step '7/8 固定 HTTPS 域名（Tailscale Funnel）'
+Write-Step '7/8 固定 HTTPS 域名（Tailscale Funnel / 自定义公网地址）'
 
-if ($DryRun) {
+if (-not [string]::IsNullOrWhiteSpace($script:ResolvedPublicUrl)) {
+    Write-Ok "使用自定义公网地址: $($script:ResolvedPublicUrl)（已跳过 Tailscale Funnel）"
+    if (-not $DryRun) {
+        $token = Get-GatewayToken
+        if ($token) {
+            $body = @{ public_url = $script:ResolvedPublicUrl; persist = $true } | ConvertTo-Json -Compress
+            try {
+                Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$Port/_local/api/runtime-url" `
+                    -Headers @{ Authorization = "Bearer $token" } `
+                    -ContentType 'application/json' -Body $body | Out-Null
+                Write-Ok '已写入 TASK_GATEWAY_PUBLIC_URL（重启后地址不变）'
+            } catch {
+                Write-Warn2 "写回公网地址失败: $($_.Exception.Message)"
+            }
+        }
+    }
+} elseif ($DryRun) {
     Write-Host '   [DRY]  Tailscale：检查安装 -> 未登录则拉起登录 -> funnel --bg <port> -> 写回 TASK_GATEWAY_PUBLIC_URL' -ForegroundColor DarkGray
     if (Test-Path -LiteralPath $script:TsExe) {
         try {
             $tsDry = ((& $script:TsExe status --json 2>$null) -join "`n") | ConvertFrom-Json
             $dnsDry = $tsDry.Self.DNSName
             if ($dnsDry) {
-                $script:PublicUrl = 'https://' + $dnsDry.TrimEnd('.')
-                Write-Note "已是登录态，DryRun 将使用: $script:PublicUrl（不改动）"
+                $script:ResolvedPublicUrl = 'https://' + $dnsDry.TrimEnd('.')
+                Write-Note "已是登录态，DryRun 将使用: $($script:ResolvedPublicUrl)（不改动）"
             } else {
                 Write-Note 'Tailscale 已安装但未登录，DryRun 将拉起登录流程'
             }
@@ -436,17 +523,17 @@ if ($DryRun) {
                     $tsJson = (& $script:TsExe status --json 2>$null) -join "`n" | ConvertFrom-Json
                     $dns = $tsJson.Self.DNSName
                     if ($dns) {
-                        $script:PublicUrl = 'https://' + $dns.TrimEnd('.')
-                        Write-Ok "Funnel 已就绪: $script:PublicUrl"
+                        $script:ResolvedPublicUrl = 'https://' + $dns.TrimEnd('.')
+                        Write-Ok "Funnel 已就绪: $($script:ResolvedPublicUrl)"
                     }
                 } catch {
                     Write-Warn2 "无法解析节点域名: $($_.Exception.Message)"
                 }
 
-                if ($script:PublicUrl) {
+                if ($script:ResolvedPublicUrl) {
                     $token = Get-GatewayToken
                     if ($token) {
-                        $body = @{ public_url = $script:PublicUrl; persist = $true } | ConvertTo-Json -Compress
+                        $body = @{ public_url = $script:ResolvedPublicUrl; persist = $true } | ConvertTo-Json -Compress
                         try {
                             Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$Port/_local/api/runtime-url" `
                                 -Headers @{ Authorization = "Bearer $token" } `
@@ -471,8 +558,8 @@ if (-not $DryRun) {
     $localOk = Wait-HttpOk "http://127.0.0.1:$Port/health" 20
     if ($localOk) { Write-Ok "本地 /health 200" } else { Write-Fail '本地 /health 未通过' }
 
-    if ($script:PublicUrl) {
-        if (Wait-HttpOk "$($script:PublicUrl)/health" 30) {
+    if ($script:ResolvedPublicUrl) {
+        if (Wait-HttpOk "$($script:ResolvedPublicUrl)/health" 30) {
             Write-Ok "公网 /health 200"
         } else {
             Write-Warn2 '公网 /health 未响应（Funnel 可能还在生效中，等 1 分钟再试）'
@@ -485,8 +572,8 @@ if (-not $DryRun) {
 # --- 总结 -----------------------------------------------------------------
 Write-Host ''
 Write-Host '  ============================================================' -ForegroundColor DarkGray
-if ($script:PublicUrl) {
-    Write-Host "  MCP Endpoint : $($script:PublicUrl)/mcp" -ForegroundColor Green
+if ($script:ResolvedPublicUrl) {
+    Write-Host "  MCP Endpoint : $($script:ResolvedPublicUrl)/mcp" -ForegroundColor Green
 } else {
     Write-Host '  MCP Endpoint : 尚未固定（未启用 Funnel）' -ForegroundColor Yellow
 }
@@ -497,9 +584,10 @@ Write-Host ''
 Write-Host '  下一步：'
 Write-Host '    1) 把上面的 MCP Endpoint 填进 Gemini 的自定义 MCP'
 Write-Host '    2) 授权页弹出时执行:  .\manage.ps1 -Action pair'
-Write-Host '    3) 验证：在 Gemini 里让它列出可用工具'
+Write-Host '    3) 打开 /ui 可按需配置「减少 Gemini 重复允许弹窗」与「上下文规则/虚拟技能信任目录」'
+Write-Host '    4) 验证：在 Gemini 里让它列出可用工具'
 Write-Host ''
-Write-Host '  常用命令： .\manage.ps1 -Action status | doctor | ui | pair | stop | restart' -ForegroundColor DarkGray
+Write-Host '  常用命令： .\manage.ps1 -Action status | upgrade | version | doctor | ui | pair | stop | restart' -ForegroundColor DarkGray
 Write-Host ''
 
 if ($NoOpen) { exit 0 }

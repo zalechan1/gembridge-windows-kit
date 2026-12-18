@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4.svg)](#前置要求)
 [![PowerShell 5.1+](https://img.shields.io/badge/PowerShell-5.1%2B-5391FE.svg)](#前置要求)
-[![Upstream](https://img.shields.io/badge/upstream-gembridge%200.11.x-8A2BE2.svg)](https://github.com/mingzi206-gh/GemBridge)
+[![Upstream](https://img.shields.io/badge/upstream-gembridge%200.12.x-8A2BE2.svg)](https://github.com/mingzi206-gh/GemBridge)
 
 本项目**不包含也不复制**上游源码，只提供 Windows 侧的安装编排、运维脚本与踩坑文档。上游是 MIT 许可，作者是 [@mingzi206](https://github.com/mingzi206-gh)。
 
@@ -38,17 +38,21 @@
 ## 快速开始
 
 ```powershell
-git clone https://github.com/<YOURNAME>/gembridge-windows-kit.git
+git clone https://github.com/zalechan1/gembridge-windows-kit.git
 cd gembridge-windows-kit
 
 # 先预演，看清它会做什么
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -DryRun
 
-# 正式安装（默认把桌面作为工作目录）
+# 正式安装（默认把桌面作为工作目录，权限档位 power）
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 
-# 指定工作目录
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Workspace D:\code
+# 进阶：指定工作目录 + 权限档位 + 额外只读挂载 + 自有反代/Cloudflare Named Tunnel 固定域名
+powershell -ExecutionPolicy Bypass -File .\install.ps1 `
+  -Workspace D:\code `
+  -SecurityProfile standard `
+  -ExtraRoots "docs:ro=D:\docs;libs=D:\libs" `
+  -PublicUrl https://mcp.example.com
 ```
 
 装完会打印类似：
@@ -138,15 +142,36 @@ gembridge-windows-kit/
 
 # 非交互
 .\manage.ps1 -Action status          # 运行状态 + 地址
+.\manage.ps1 -Action upgrade         # 一键升级隔离环境中的 gembridge[office] 并自动重启
+.\manage.ps1 -Action upgrade -PinVersion 0.12.4   # 升级或回退到指定版本
+.\manage.ps1 -Action version         # 对比当前版本与 PyPI 最新版本
 .\manage.ps1 -Action doctor          # 环境体检 --live
 .\manage.ps1 -Action pair            # 2 分钟配对码
 .\manage.ps1 -Action ui              # 打开本地控制台
+.\manage.ps1 -Action token           # 复制网关 Token 到剪贴板（不打印）
 .\manage.ps1 -Action restart|stop
 .\manage.ps1 -Action service-install # 注册开机自启
 .\manage.ps1 -Action service-remove  # 取消开机自启
 .\manage.ps1 -Action funnel          # Funnel 状态
-.\manage.ps1 -Action logs            # 最近 40 行日志
+.\manage.ps1 -Action logs            # 最近 40 行 stdout / stderr 日志
 ```
+
+### `install.ps1` 常用参数
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `-Workspace` | `~\Desktop` | 暴露给 MCP 的主工作目录 |
+| `-SecurityProfile` | `power` | 权限档位：`power` / `standard` / `read-only` |
+| `-ExtraRoots` | 空 | 额外命名挂载，如 `'docs:ro=D:\docs;libs=D:\libs'` |
+| `-PublicUrl` | 空 | 自有反代或 Cloudflare Named Tunnel 的固定 HTTPS 地址（传入后自动跳过 Tailscale） |
+| `-TunnelProtocol` | `http2` | `cloudflared` 传输协议：`http2`（国内推荐）/ `quic` / `auto` |
+| `-PinVersion` | 空 | 锁定安装特定版本的 `gembridge`（如 `0.12.4`） |
+| `-DryRun` | 关 | 预演模式，只打印不改动系统 |
+
+### GemBridge `0.12.x` 装完顺手配两件事（在 `/ui` 控制台）
+
+1. **减少 Gemini 网页端重复「允许」弹窗**：打开 `http://127.0.0.1:8787/ui`，按首页的「2 步减弹窗引导」在 Gemini 连接器页将 `Read only` 设为 `Always allow`，按需在工作区开启「全只读工具提示」（服务端目录边界、改前快照、权限档位依然 100% 生效）。
+2. **上下文规则与虚拟技能（`@skill:`）**：在 `/ui` 工作区可开启自动加载 `AGENTS.md` / `CLAUDE.md` / `GEMINI.md`，并把常用多仓父目录一键加入「受信任规则目录」，或勾选本机 `SKILL.md` 目录以只读虚拟路径暴露给网页端 AI。
 
 PATH 生效后，也可以直接用上游 CLI：
 
@@ -246,10 +271,11 @@ python -c "import sqlite3;print(sqlite3.connect(r'%USERPROFILE%\.local-agent-gat
 
 ## Roadmap
 
-- [ ] `-Profile read-only|standard|power` 参数直通
+- [x] `-SecurityProfile read-only|standard|power` 参数直通
+- [x] 一键升级与版本锁定（`manage.ps1 -Action upgrade` / `-PinVersion`）
+- [x] 多 workspace 挂载参数（`-ExtraRoots`）
+- [x] 无 Tailscale 时的自定义公网地址 / Cloudflare Named Tunnel 直通（`-PublicUrl`）
 - [ ] Winget 包（`winget install GemBridge.Kit`）
-- [ ] 多 workspace 挂载的向导式配置
-- [ ] 无 Tailscale 时的 Cloudflare Named Tunnel 方案
 - [ ] 中英双语文档
 
 ---

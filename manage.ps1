@@ -4,26 +4,33 @@
     GemBridge Windows Kit - 日常管理控制台
 
 .DESCRIPTION
-    对已安装的 GemBridge 网关做运维：查看状态、启停、配对、体检、看地址、装/卸服务。
+    对已安装的 GemBridge 网关做运维：查看状态、启停、一键升级、查版本、配对、体检、看地址、装/卸服务。
     不带参数运行进入交互菜单。
 
 .PARAMETER Action
-    menu | status | start | stop | restart | pair | ui | doctor | urls |
-    service-install | service-remove | funnel | logs | uninstall
+    menu | status | start | stop | restart | upgrade | version | pair | ui |
+    token | doctor | urls | service-install | service-remove | funnel | logs | uninstall
+
+.PARAMETER PinVersion
+    配合 -Action upgrade 使用，指定升级或回退到特定版本（如 0.12.4）。
 
 .EXAMPLE
     .\manage.ps1
     .\manage.ps1 -Action status
+    .\manage.ps1 -Action upgrade
+    .\manage.ps1 -Action upgrade -PinVersion 0.12.4
 
 .NOTES
     兼容 Windows PowerShell 5.1。
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('menu','status','start','stop','restart','pair','ui','doctor',
-                 'urls','service-install','service-remove','funnel','logs','uninstall')]
+    [ValidateSet('menu','status','start','stop','restart','upgrade','version',
+                 'pair','ui','token','doctor','urls','service-install',
+                 'service-remove','funnel','logs','uninstall')]
     [string]$Action = 'menu',
-    [int]$Port = 8787
+    [int]$Port = 8787,
+    [string]$PinVersion = ''
 )
 
 $ErrorActionPreference = 'Continue'
@@ -121,14 +128,81 @@ function Invoke-Service-Status {
     Write-Host ''
 }
 
+function Invoke-Version {
+    Write-Host ''
+    Write-Host '== GemBridge 版本信息' -ForegroundColor Cyan
+    $cur = (& $script:GbExe --version 2>$null)
+    Write-Host "  当前已装 : $cur" -ForegroundColor Green
+    Write-Host '  正在查询 PyPI 最新版本...' -ForegroundColor DarkGray
+    $idx = (& $script:VenvPy -m pip index versions gembridge 2>$null) -join "`n"
+    if ($LASTEXITCODE -eq 0 -and $idx) {
+        $latestLine = ($idx -split "`n" | Where-Object { $_ -match 'LATEST:' } | Select-Object -First 1)
+        if ($latestLine) {
+            Write-Host ("  PyPI 最新: {0}" -f ($latestLine -replace '.*LATEST:\s*', '').Trim()) -ForegroundColor Cyan
+        } else {
+            $firstLine = ($idx -split "`n" | Select-Object -First 1)
+            Write-Host "  PyPI 查询: $firstLine" -ForegroundColor Cyan
+        }
+    } else {
+        Write-Host '  无法连接 PyPI（可检查网络或代理）' -ForegroundColor Yellow
+    }
+    Write-Host ''
+}
+
+function Invoke-Upgrade {
+    Write-Host ''
+    Write-Host '== 升级隔离环境中的 GemBridge' -ForegroundColor Cyan
+    $before = (& $script:GbExe --version 2>$null)
+    Write-Host "  当前版本: $before" -ForegroundColor DarkGray
+
+    $pkgSpec = 'gembridge[office]'
+    if (-not [string]::IsNullOrWhiteSpace($PinVersion)) {
+        $pkgSpec = "gembridge[office]==$($PinVersion.Trim())"
+    }
+    Write-Host "  正在执行: pip install -U `"$pkgSpec`"" -ForegroundColor Gray
+    & $script:VenvPy -m pip install --disable-pip-version-check -U $pkgSpec
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host '  [FAIL] pip 升级失败（检查网络/代理或版本号是否正确）' -ForegroundColor Red
+        return
+    }
+
+    $after = (& $script:GbExe --version 2>$null)
+    Write-Host "  升级后  : $after" -ForegroundColor Green
+
+    if ($before -eq $after) {
+        Write-Host '  已是目标版本，无需重启。如需强制重启请执行: .\manage.ps1 -Action restart' -ForegroundColor DarkGray
+    } else {
+        Write-Host '  版本已更新，正在重启网关使新版本生效...' -ForegroundColor Cyan
+        Invoke-Gb @('restart')
+        $ok = $false
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $deadline) {
+            try {
+                $r = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/health" -UseBasicParsing -TimeoutSec 3
+                if ($r.StatusCode -eq 200) { $ok = $true; break }
+            } catch { }
+            Start-Sleep -Milliseconds 800
+        }
+        if ($ok) {
+            Write-Host "  [OK] 网关已重启就绪 ($after)，刷新 /ui 即可体验新功能。" -ForegroundColor Green
+        } else {
+            Write-Host '  [WARN] 网关重启后 30 秒内未就绪，请运行 .\manage.ps1 -Action doctor 排查。' -ForegroundColor Yellow
+        }
+    }
+    Write-Host ''
+}
+
 function Invoke-Dispatch([string]$Name) {
     switch ($Name) {
         'status'  { Invoke-Status }
         'start'   { Invoke-Gb @('restart'); Invoke-Status }
         'stop'    { Invoke-Gb @('stop') }
         'restart' { Invoke-Gb @('restart'); Invoke-Status }
+        'upgrade' { Invoke-Upgrade }
+        'version' { Invoke-Version }
         'pair'    { Invoke-Pair }
         'ui'      { Invoke-Gb @('ui') }
+        'token'   { Invoke-Gb @('token') }
         'doctor'  { Invoke-Doctor }
         'urls'    { Show-Urls }
         'funnel'  {
@@ -142,10 +216,21 @@ function Invoke-Dispatch([string]$Name) {
             Write-Host ''
         }
         'logs'    {
-            $log = Join-Path $env:USERPROFILE '.local-agent-gateway\logs\task_gateway.log'
-            if (Test-Path -LiteralPath $log) {
-                Get-Content -LiteralPath $log -Tail 40
-            } else {
+            $logDir = Join-Path $env:USERPROFILE '.local-agent-gateway\logs'
+            $logFiles = @(
+                (Join-Path $logDir 'task_gateway.log'),
+                (Join-Path $logDir 'task_gateway_stderr.log')
+            )
+            $shown = $false
+            foreach ($lf in $logFiles) {
+                if (Test-Path -LiteralPath $lf) {
+                    Write-Host ''
+                    Write-Host "== $(Split-Path -Leaf $lf) (最近 40 行)" -ForegroundColor Cyan
+                    Get-Content -LiteralPath $lf -Tail 40
+                    $shown = $true
+                }
+            }
+            if (-not $shown) {
                 Write-Host '  暂无日志文件' -ForegroundColor Yellow
             }
         }
@@ -178,10 +263,11 @@ function Show-Menu {
             $r = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/health" -UseBasicParsing -TimeoutSec 3
             if ($r.StatusCode -eq 200) { $running = $true }
         } catch { }
+        $verText = (& $script:GbExe --version 2>$null)
         if ($running) {
-            Write-Host '   状态: 运行中' -ForegroundColor Green
+            Write-Host "   状态: 运行中  ($verText)" -ForegroundColor Green
         } else {
-            Write-Host '   状态: 未运行' -ForegroundColor Red
+            Write-Host "   状态: 未运行  ($verText)" -ForegroundColor Red
         }
         Write-Host ''
         Write-Host '   [1] 查看状态 / 地址'
@@ -193,10 +279,13 @@ function Show-Menu {
         Write-Host '   [7] 查看开机自启任务'
         Write-Host '   [8] Funnel 状态'
         Write-Host '   [9] 查看日志'
+        Write-Host '   [G] 一键升级 GemBridge（自动重启）'
+        Write-Host '   [V] 检查当前 / 最新版本'
+        Write-Host '   [T] 复制网关 Token 到剪贴板'
         Write-Host '   [U] 卸载'
         Write-Host '   [0] 退出'
         Write-Host ''
-        $c = Read-Host ' 请输入数字后回车 [默认 1]'
+        $c = Read-Host ' 请输入选项后回车 [默认 1]'
         if ([string]::IsNullOrWhiteSpace($c)) { $c = '1' }
         switch ($c.Trim().ToUpper()) {
             '1' { Invoke-Status; Invoke-Service-Status; Read-Host '回车返回' }
@@ -208,6 +297,9 @@ function Show-Menu {
             '7' { Invoke-Service-Status; Read-Host '回车返回' }
             '8' { Invoke-Dispatch 'funnel'; Read-Host '回车返回' }
             '9' { Invoke-Dispatch 'logs'; Read-Host '回车返回' }
+            'G' { Invoke-Upgrade; Read-Host '回车返回' }
+            'V' { Invoke-Version; Read-Host '回车返回' }
+            'T' { Invoke-Gb @('token'); Read-Host '回车返回' }
             'U' { Invoke-Dispatch 'uninstall' }
             '0' { return }
             default { }
